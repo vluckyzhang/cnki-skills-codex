@@ -1,41 +1,45 @@
 ---
 name: cnki-journal-search
-description: Search for journals/publications on CNKI by name, ISSN, CN, or sponsor. Use when the user wants to find a specific journal or browse publications.
-argument-hint: "[journal name or ISSN or CN number]"
+description: Search CNKI journal navigation by journal name, ISSN, CN number, or sponsor and return structured journal candidates. Use when Codex needs 查找知网期刊、确认 ISSN/CN、获取影响因子、主办单位、被引/下载数据，或为收录查询和期刊目录浏览定位期刊详情页。
 ---
 
-# CNKI Journal Search (期刊检索)
+# CNKI 期刊检索
 
-## Arguments
+在知网期刊导航中按刊名、ISSN、CN 号或主办单位检索期刊，并返回候选列表。
 
-`$ARGUMENTS` is a journal name, ISSN, CN number, or sponsor name.
+## Codex 工具约定
 
-## Steps
+- 优先使用 Codex Browser/in-app browser；也可使用等价浏览器自动化工具。
+- 期刊详情页常打开新标签页；若浏览器工具支持标签页管理，必要时切换到新标签页。
+- 遇到验证码时暂停并让用户手动完成。
 
-### 1. Navigate
+## 输入
 
-Use `mcp__chrome-devtools__navigate_page` → `https://navi.cnki.net/knavi`
+从用户请求中提取期刊名、ISSN、CN 号或主办单位。若像 `1000-1234`，按 ISSN；若像 `11-1234/...`，按 CN 号。
 
-### 2. Search + extract results (single evaluate_script, NO wait_for)
+## 流程
 
-Use `mcp__chrome-devtools__evaluate_script`. Replace `QUERY_HERE` with actual search term:
+1. 打开 `https://navi.cnki.net/knavi`。
+2. 执行脚本，把 `QUERY_HERE` 替换为检索词。
+3. 优先返回期刊 tab 的结果。
 
 ```javascript
 async () => {
   const query = "QUERY_HERE";
 
-  // Wait for page load
-  await new Promise((r, j) => {
-    let n = 0;
-    const c = () => { if (document.querySelector('input.researchbtn')) r(); else if (++n > 30) j('timeout'); else setTimeout(c, 500); };
-    c();
+  await new Promise((resolve, reject) => {
+    let tries = 0;
+    const check = () => {
+      if (document.querySelector('input.researchbtn')) resolve();
+      else if (++tries > 30) reject(new Error('timeout: journal search form'));
+      else setTimeout(check, 500);
+    };
+    check();
   });
 
-  // Check captcha (visible on screen, not hidden SDK at top:-1000000)
-  const outer = document.querySelector('#tcaptcha_transform_dy');
-  if (outer && outer.getBoundingClientRect().top >= 0) return { error: 'captcha' };
+  const captcha = document.querySelector('#tcaptcha_transform_dy');
+  if (captcha && captcha.getBoundingClientRect().top >= 0) return { error: 'captcha' };
 
-  // Auto-detect search type and fill
   const select = document.querySelector('select');
   if (select) {
     if (/^\d{4}-\d{3}[\dXx]$/.test(query)) select.value = 'ISSN';
@@ -44,73 +48,76 @@ async () => {
   }
 
   const input = document.querySelector('input[placeholder*="检索词"]');
-  if (input) input.value = query;
-
-  // Click search button (verified selector: input.researchbtn)
+  if (input) {
+    input.value = query;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  }
   document.querySelector('input.researchbtn')?.click();
 
-  // Wait for results
-  await new Promise((r, j) => {
-    let n = 0;
-    const c = () => { if (document.body.innerText.includes('条结果')) r(); else if (++n > 30) j('timeout'); else setTimeout(c, 500); };
-    c();
+  await new Promise((resolve, reject) => {
+    let tries = 0;
+    const check = () => {
+      if (document.body.innerText.includes('条结果')) resolve();
+      else if (++tries > 30) reject(new Error('timeout: journal results'));
+      else setTimeout(check, 500);
+    };
+    check();
   });
 
-  // Click 期刊 tab to filter journals only
-  const tabs = document.querySelectorAll('li a');
-  for (const a of tabs) { if (a.innerText.trim() === '期刊') { a.click(); break; } }
-  await new Promise(r => setTimeout(r, 1500));
+  const journalTab = Array.from(document.querySelectorAll('li a'))
+    .find((a) => a.innerText.trim() === '期刊');
+  journalTab?.click();
+  await new Promise((resolve) => setTimeout(resolve, 1500));
 
-  // Extract journal results
   const body = document.body.innerText;
   const countMatch = body.match(/共\s*(\d+)\s*条结果/) || body.match(/找到\s*(\d+)\s*条结果/);
-  const count = countMatch ? parseInt(countMatch[1]) : 0;
-
   const results = [];
-  const titleLinks = document.querySelectorAll('a[href*="knavi/detail"]');
-  titleLinks.forEach(link => {
+
+  document.querySelectorAll('a[href*="knavi/detail"]').forEach((link) => {
     const text = link.innerText?.trim();
     if (!text || text.length < 2) return;
+
     const parent = link.closest('li, .list-item') || link.parentElement?.parentElement;
-    const pt = parent?.innerText || '';
+    const parentText = parent?.innerText || '';
     results.push({
       name: text.split('\n')[0]?.trim(),
       url: link.href,
-      issn: pt.match(/ISSN[：:]\s*(\S+)/)?.[1] || '',
-      cn: pt.match(/CN[：:]\s*(\S+)/)?.[1] || '',
-      cif: pt.match(/复合影响因子[：:]\s*([\d.]+)/)?.[1] || '',
-      aif: pt.match(/综合影响因子[：:]\s*([\d.]+)/)?.[1] || '',
-      citations: pt.match(/被引次数[：:]\s*([\d,]+)/)?.[1] || '',
-      downloads: pt.match(/下载次数[：:]\s*([\d,]+)/)?.[1] || '',
-      sponsor: pt.match(/主办单位[：:]\s*(.+?)(?=\n|ISSN)/)?.[1]?.trim() || ''
+      issn: parentText.match(/ISSN[：:]\s*(\S+)/)?.[1] || '',
+      cn: parentText.match(/CN[：:]\s*(\S+)/)?.[1] || '',
+      cif: parentText.match(/复合影响因子[：:]\s*([\d.]+)/)?.[1] || '',
+      aif: parentText.match(/综合影响因子[：:]\s*([\d.]+)/)?.[1] || '',
+      citations: parentText.match(/被引次数[：:]\s*([\d,]+)/)?.[1] || '',
+      downloads: parentText.match(/下载次数[：:]\s*([\d,]+)/)?.[1] || '',
+      sponsor: parentText.match(/主办单位[：:]\s*(.+?)(?=\n|ISSN)/)?.[1]?.trim() || ''
     });
   });
 
-  return { query, count, results };
+  return {
+    query,
+    count: countMatch ? Number.parseInt(countMatch[1], 10) : results.length,
+    results
+  };
 }
 ```
 
-### 3. Present results
+## 输出格式
 
-```
-期刊检索 "$ARGUMENTS"（共 {count} 条）：
+```text
+期刊检索“{query}”：共 {count} 条。
 
 1. {name}
-   ISSN: {issn} | CN: {cn}
-   复合影响因子: {cif} | 综合影响因子: {aif}
-   被引: {citations} | 下载: {downloads}
+   ISSN：{issn} | CN：{cn}
+   复合影响因子：{cif} | 综合影响因子：{aif}
+   主办单位：{sponsor}
 ```
 
-## Notes
+若只有一个高可信结果，后续可直接把 `url` 交给 `$cnki-journal-index` 或 `$cnki-journal-toc`。
 
-- Journal detail pages open in **new tab** — use `list_pages` + `select_page`
-- If only 1 journal result, can auto-navigate to detail page for `cnki-journal-index`
-- Search button selector: `input.researchbtn` (not generic `button`)
+## 稳定选择器
 
-## Captcha detection
-
-Check `#tcaptcha_transform_dy` element's `getBoundingClientRect().top >= 0`.
-Tencent captcha SDK preloads DOM at `top: -1000000px` (off-screen, not active).
-Only return `error: 'captcha'` when `top >= 0` (actually visible to user).
-
-## Tool calls: 2 (navigate + evaluate_script)
+| 数据 | 选择器 |
+| --- | --- |
+| 检索按钮 | `input.researchbtn` |
+| 检索框 | `input[placeholder*="检索词"]` |
+| 期刊 tab | `li a` 文本为 `期刊` |
+| 期刊详情链接 | `a[href*="knavi/detail"]` |

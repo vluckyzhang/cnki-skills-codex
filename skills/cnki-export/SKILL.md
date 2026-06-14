@@ -1,52 +1,59 @@
 ---
 name: cnki-export
-description: Export paper from CNKI and push to Zotero, or save as RIS file. Use when user wants to save a paper to Zotero or export citation data.
-argument-hint: "[zotero|ris|gb] [paper URL or blank if on detail page]"
+description: Export CNKI citation metadata from a paper detail page or search results page, output GB/T 7714 text, save RIS/EndNote-style data, or push items to Zotero through the local Zotero Connector API. Use when Codex needs 导出知网引用、批量保存检索结果、写入 Zotero、生成 GB/T 7714 引文，或复用结果页 exportId。
 ---
 
-# CNKI Export & Zotero Integration
+# CNKI 引用导出与 Zotero
 
-Export paper citation data from CNKI and push directly to Zotero, or save as RIS file.
+从知网详情页或检索结果页调用导出 API，获取 `GBTREFER`、`ELEARNING`、`EndNote` 数据；可输出 GB/T 7714 引文、保存引用文件，或通过本 skill 附带脚本写入 Zotero。
 
-## Arguments
+## 合规边界
 
-- `zotero` (default) — push to Zotero desktop via local API
-- `ris` — save as .ris file
-- `gb` — output GB/T 7714 citation text
-- Optionally include a paper URL
+- 只导出页面/API 已提供的引用元数据；不下载或抓取受限全文。
+- Zotero 写入使用本机 `http://127.0.0.1:23119/connector`，需要 Zotero 桌面端已启动。
+- 若 CNKI 出现验证码、登录或权限限制，暂停并让用户手动处理。
 
-## Mode Selection
+## Codex 工具约定
 
-Choose the right mode based on context:
+- 优先使用 Codex Browser/in-app browser；也可使用等价浏览器自动化工具执行页面脚本。
+- 运行 Zotero 推送脚本时，使用当前 skill 文件夹下的 `scripts/push_to_zotero.py`；不要使用旧文档中的硬编码绝对路径。
+- 临时 JSON 文件使用 UTF-8 编码，内容可以是单篇对象 `{}` 或多篇数组 `[]`。
 
-| Context | Mode | Tool calls |
-|---------|------|-----------|
-| On a paper detail page | Single export (Step 1A) | 1 evaluate + 1 bash = **2** |
-| On a search results page, save all/selected | **Batch export (Step 1B)** | 1 evaluate + 1 bash = **2** |
-| Need to search then save | Use cnki-search first, then batch export | **4 total** |
+## 模式选择
 
-**Always prefer batch export (1B) when multiple papers need saving.** It avoids navigating to each detail page (saves ~3 calls per paper).
+| 场景 | 推荐模式 |
+| --- | --- |
+| 当前在论文详情页 | 单篇导出 |
+| 当前在搜索结果页且要保存多篇 | 批量导出 |
+| 还没检索 | 先用 `$cnki-search` 或 `$cnki-advanced-search` |
+| 只要引用文本 | 输出 `GBTREFER` |
+| 要写入 Zotero | 保存 JSON 后运行 `scripts/push_to_zotero.py` |
 
-## Steps
+## 单篇导出脚本
 
-### 1A. Single export: from paper detail page
-
-Use `mcp__chrome-devtools__evaluate_script`:
+在论文详情页执行：
 
 ```javascript
 async () => {
+  const captcha = document.querySelector('#tcaptcha_transform_dy');
+  if (captcha && captcha.getBoundingClientRect().top >= 0) return { error: 'captcha' };
+
   const url = document.querySelector('#export-url')?.value;
   const params = document.querySelector('#export-id')?.value;
   const uniplatform = new URLSearchParams(window.location.search).get('uniplatform') || 'NZKPT';
-  if (!url || !params) return { error: 'Not on a paper detail page' };
+  if (!url || !params) return { error: 'not_on_paper_detail_page' };
 
-  const resp = await fetch(url, {
+  const response = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ filename: params, displaymode: 'GBTREFER,elearning,EndNote', uniplatform })
+    body: new URLSearchParams({
+      filename: params,
+      displaymode: 'GBTREFER,elearning,EndNote',
+      uniplatform
+    })
   });
-  const data = await resp.json();
-  if (data.code !== 1) return { error: data.msg };
+  const data = await response.json();
+  if (data.code !== 1) return { error: data.msg || 'export_failed' };
 
   const result = {};
   for (const item of data.data) {
@@ -64,138 +71,94 @@ async () => {
 }
 ```
 
-### 1B. Batch export: from search results page (PREFERRED for multiple papers)
+## 批量导出脚本
 
-On any CNKI search results page, extract checkbox values and call the export API directly — **no need to navigate to detail pages**.
-
-Key discovery: `input.cbItem` checkbox `value` === detail page `#export-id` (same encrypted ID).
-
-Use `mcp__chrome-devtools__evaluate_script`:
+在检索结果页执行。`input.cbItem` 的值就是详情页 `#export-id`，可直接调用导出 API。
 
 ```javascript
 async () => {
   const API_URL = 'https://kns.cnki.net/dm8/API/GetExport';
+  const captcha = document.querySelector('#tcaptcha_transform_dy');
+  if (captcha && captcha.getBoundingClientRect().top >= 0) return { error: 'captcha' };
 
-  // Get all checkbox values (= export encrypted IDs)
   const checkboxes = document.querySelectorAll('.result-table-list tbody input.cbItem');
   const rows = document.querySelectorAll('.result-table-list tbody tr');
+  if (checkboxes.length === 0) return { error: 'no_results_on_page' };
 
-  if (checkboxes.length === 0) return { error: 'No results on page' };
+  const papers = [];
+  for (let index = 0; index < checkboxes.length; index += 1) {
+    const exportId = checkboxes[index].value;
+    const paperUrl = rows[index]?.querySelector('td.name a.fz14')?.href || '';
 
-  const allPapers = [];
-  for (let i = 0; i < checkboxes.length; i++) {
-    const exportId = checkboxes[i].value;
-    const paperUrl = rows[i]?.querySelector('td.name a.fz14')?.href || '';
-
-    const resp = await fetch(API_URL, {
+    const response = await fetch(API_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ filename: exportId, displaymode: 'GBTREFER,elearning,EndNote', uniplatform: 'NZKPT' })
+      body: new URLSearchParams({
+        filename: exportId,
+        displaymode: 'GBTREFER,elearning,EndNote',
+        uniplatform: 'NZKPT'
+      })
     });
-    const data = await resp.json();
-    if (data.code === 1) {
-      const result = {};
-      for (const item of data.data) { result[item.mode] = item.value[0]; }
-      result.pageUrl = paperUrl;
-      // Extract ISSN from ENDNOTE %@ field
-      const issnMatch = result.ENDNOTE?.match(/%@\s*([^\s<]+)/);
-      result.issn = issnMatch ? issnMatch[1] : '';
-      result.dbcode = 'CJFQ';
-      result.dbname = '';
-      result.filename = '';
-      allPapers.push(result);
-    }
+    const data = await response.json();
+    if (data.code !== 1) continue;
+
+    const result = {};
+    for (const item of data.data) result[item.mode] = item.value[0];
+    result.pageUrl = paperUrl;
+    result.issn = result.ENDNOTE?.match(/%@\s*([^\s<]+)/)?.[1] || '';
+    result.dbcode = 'CJFQ';
+    result.dbname = '';
+    result.filename = '';
+    papers.push(result);
   }
 
-  return allPapers; // JSON array, directly writable to file for Python script
+  return papers;
 }
 ```
 
-**To export only specific papers** (e.g. #1, #3, #5), filter by index:
+只导出指定序号时，在循环中加入索引过滤，例如 `[0, 2, 4]` 表示第 1、3、5 条。
 
-```javascript
-// Replace the for loop condition:
-const indices = [0, 2, 4]; // 0-indexed: papers #1, #3, #5
-for (let i = 0; i < checkboxes.length; i++) {
-  if (!indices.includes(i)) continue;
-  // ... rest same
-}
+## 写入 Zotero
+
+1. 将导出脚本返回值写入 UTF-8 JSON 临时文件。
+2. 从本 skill 目录运行：
+
+```powershell
+python .\scripts\push_to_zotero.py C:\path\to\papers.json
 ```
 
-### 2. Push to Zotero
+如果当前工作目录不是 skill 目录，使用绝对路径指向 `skills/cnki-export/scripts/push_to_zotero.py`。脚本支持：
 
-Save the export data (single object or JSON array) to a temp file, then run the Python script:
+- 单篇对象 `{}`。
+- 多篇数组 `[]`。
+- 已构造好的 Zotero `items`。
+- `--list` 查看 Zotero 当前选中分类。
 
-```bash
-python "e:/cnki/.claude/skills/cnki-export/scripts/push_to_zotero.py" /tmp/papers.json
+## 输出
+
+单篇：
+
+```text
+已导出引用：
+标题：{title}
+GB/T 7714：{GBTREFER}
 ```
 
-The Python script handles both single paper `{}` and batch `[{}, {}, ...]` JSON input.
+批量：
 
-- UTF-8 encoding (avoids Windows encoding issues)
-- Parsing ELEARNING format into Zotero item fields
-- Calling `POST http://127.0.0.1:23119/connector/saveItems`
-- Returns: 201 = success, 500 = error, 0 = Zotero not running
-
-### 3. Report result
-
-Single:
-```
-已将论文添加到 Zotero:
-  标题: {title}
-  作者: {authors}
-  期刊: {journal}
-
-GB/T 7714 引用: {gbt_citation}
+```text
+已导出 {count} 篇论文，可写入 Zotero 或保存引用文件。
+1. {title}
 ```
 
-Batch:
-```
-已批量添加 {count} 篇论文到 Zotero:
-  1. {title1} ({journal1})
-  2. {title2} ({journal2})
-  ...
-```
+## API 与选择器
 
-## Export API Reference
-
-| Parameter | Value | Source |
-|-----------|-------|--------|
-| API URL | `https://kns.cnki.net/dm8/API/GetExport` | Fixed, works from any page |
-| filename | Encrypted ID | Detail page: `#export-id`; Results page: `input.cbItem` value |
-| displaymode | `GBTREFER,elearning,EndNote` | Comma-separated modes |
-| uniplatform | `NZKPT` | Required |
-
-## Verified selectors
-
-| Element | Selector | Page |
-|---------|----------|------|
-| Export URL | `#export-url` | Detail page only |
-| Export ID | `#export-id` | Detail page only |
-| Checkbox (= export ID) | `input.cbItem` | Search results page |
-| Result rows | `.result-table-list tbody tr` | Search results page |
-| Title link | `td.name a.fz14` | Search results page |
-
-## Zotero API Reference
-
-```
-POST http://127.0.0.1:23119/connector/saveItems
-Content-Type: application/json
-X-Zotero-Connector-API-Version: 3
-```
-
-**Response:** 201 = created, 500 = error
-**Collection:** Saves to Zotero's currently selected collection.
-
-Query collections:
-```bash
-python "e:/cnki/.claude/skills/cnki-export/scripts/push_to_zotero.py" --list
-```
-
-## Important Notes
-
-- **Windows encoding:** Must use Python script, cannot pass Chinese JSON via bash/curl directly
-- **Zotero must be running:** `localhost:23119` requires Zotero desktop in background
-- **Chinese authors:** Use `name` field (single field, not split), `creatorType: "author"`
-- **Batch export saves ~90% tool calls:** 9 papers: 33 calls → 3 calls
-- **CNKI Export API:** `filename` must be encrypted ID (`#export-id` or `input.cbItem` value), NOT `#paramfilename`
+| 数据 | 值 |
+| --- | --- |
+| 导出 API | `https://kns.cnki.net/dm8/API/GetExport` |
+| 详情页导出 URL | `#export-url` |
+| 详情页导出 ID | `#export-id` |
+| 结果页导出 ID | `input.cbItem` |
+| 结果页标题链接 | `td.name a.fz14` |
+| displaymode | `GBTREFER,elearning,EndNote` |
+| uniplatform | `NZKPT` |

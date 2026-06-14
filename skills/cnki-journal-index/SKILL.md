@@ -1,162 +1,103 @@
 ---
 name: cnki-journal-index
-description: Query journal indexing/inclusion status on CNKI - check which databases include a journal (北大核心, CSSCI, CSCD, SCI, EI, etc.), get impact factors and evaluation data. Use when user asks about a journal's level, indexing, or ranking.
-argument-hint: "[journal name or journal detail URL]"
+description: Query CNKI journal indexing and evaluation data, including 北大核心, CSSCI, CSCD, SCI, EI, AMI, Scopus, ISSN/CN, sponsor, publication cycle, paper count, and impact factors. Use when Codex needs 判断期刊级别、查询是否核心/CSSCI/CSCD/EI/SCI、核对期刊收录和评价指标。
 ---
 
-# CNKI Journal Indexing Query (收录查询)
+# CNKI 期刊收录查询
 
-Check which databases index a journal and extract evaluation metrics from its CNKI detail page.
+从知网期刊详情页提取期刊收录、基本信息和评价指标。若用户只给刊名，先用 `$cnki-journal-search` 找到详情页。
 
-## Arguments
+## Codex 工具约定
 
-`$ARGUMENTS` is either:
-- A journal name (will search first, then navigate to detail)
-- A CNKI journal detail URL (containing `navi.cnki.net/knavi/detail`)
+- 优先使用 Codex Browser/in-app browser；也可使用等价浏览器自动化工具。
+- 如果用户给出 `navi.cnki.net/knavi/detail` URL，直接导航。
+- 若需要从搜索结果进入详情页，注意新标签页并切换到详情页。
+- 遇到验证码时暂停并让用户手动完成。
 
-## Steps
+## 流程
 
-### 1. Navigate to the journal detail page
-
-**If URL provided:** Navigate directly.
-- Use `mcp__chrome-devtools__navigate_page` with the URL.
-- Use `mcp__chrome-devtools__wait_for` with text `["该刊被以下数据库收录"]` and timeout 15000.
-
-**If journal name provided:** Search first.
-- Navigate to `https://navi.cnki.net/knavi`
-- Search for the journal (same as cnki-journal-search steps 2-4)
-- Click the first matching journal title link
-- Use `mcp__chrome-devtools__list_pages` to find and select the new detail tab
-- Wait for the detail page to load
-
-### 2. Check for captcha
-
-Take snapshot. If "拖动下方拼图完成验证" found, notify user.
-
-### 3. Extract journal info via JavaScript
-
-Use `mcp__chrome-devtools__evaluate_script` with this function:
+1. 解析输入：期刊名或期刊详情 URL。
+2. 若是期刊名，先调用 `$cnki-journal-search`，选择最匹配的详情页 URL。
+3. 打开详情页，执行下方脚本。
+4. 若页面有“更多介绍”，需要详细收录年份时再点击展开并读取快照。
 
 ```javascript
 () => {
-  const body = document.body.innerText;
+  const captcha = document.querySelector('#tcaptcha_transform_dy');
+  if (captcha && captcha.getBoundingClientRect().top >= 0) return { error: 'captcha' };
 
-  // Journal title
-  const titleEl = document.querySelector('h3.titbox, h3.titbox1');
-  const titleText = titleEl?.innerText?.trim() || '';
-  const titleParts = titleText.split('\n').map(s => s.trim()).filter(Boolean);
+  const body = document.body.innerText;
+  const titleElement = document.querySelector('h3.titbox, h3.titbox1');
+  const titleText = titleElement?.innerText?.trim() || '';
+  const titleParts = titleText.split('\n').map((part) => part.trim()).filter(Boolean);
   const nameCN = titleParts[0] || '';
   const nameEN = titleParts[1] || '';
 
-  // Indexing tags - extract from text between title and "基本信息"
   const tagText = body.match(/Chinese.*?\n\n([\s\S]*?)\n\n基本信息/)?.[1]
-    || body.match(new RegExp(nameCN + '[\\s\\S]*?\\n\\n([\\s\\S]*?)\\n\\n基本信息'))?.[1]
+    || (nameCN ? body.match(new RegExp(nameCN + '[\\s\\S]*?\\n\\n([\\s\\S]*?)\\n\\n基本信息'))?.[1] : '')
     || '';
-  const knownTags = ['北大核心','CSSCI','CSCD','SCI','EI','CAS','JST','WJCI','AMI','Scopus','卓越期刊','网络首发'];
-  const indexedIn = knownTags.filter(tag => tagText.includes(tag) || body.includes(tag));
+  const knownTags = ['北大核心', 'CSSCI', 'CSCD', 'SCI', 'EI', 'CAS', 'JST', 'WJCI', 'AMI', 'Scopus', '卓越期刊', '网络首发'];
+  const indexedIn = knownTags.filter((tag) => tagText.includes(tag) || body.includes(tag));
 
-  // Basic info
-  const sponsor = body.match(/主办单位[：:]\s*(.+?)(?=\n)/)?.[1] || '';
-  const frequency = body.match(/出版周期[：:]\s*(\S+)/)?.[1] || '';
-  const issn = body.match(/ISSN[：:]\s*(\S+)/)?.[1] || '';
-  const cn = body.match(/CN[：:]\s*(\S+)/)?.[1] || '';
-
-  // Publication info
-  const collection = body.match(/专辑名称[：:]\s*(.+?)(?=\n)/)?.[1] || '';
-  const paperCount = body.match(/出版文献量[：:]\s*(.+?)(?=\n)/)?.[1] || '';
-
-  // Evaluation info
-  const impactComposite = body.match(/复合影响因子[：:]\s*([\d.]+)/)?.[1] || '';
-  const impactComprehensive = body.match(/综合影响因子[：:]\s*([\d.]+)/)?.[1] || '';
-
-  // "该刊被以下数据库收录" section - click "更多介绍" first if needed
-  const moreBtn = Array.from(document.querySelectorAll('a')).find(a => a.innerText?.includes('更多介绍'));
-  const hasMoreIntro = !!moreBtn;
+  const moreIntro = Array.from(document.querySelectorAll('a'))
+    .find((a) => a.innerText?.includes('更多介绍'));
 
   return {
     nameCN,
     nameEN,
     indexedIn,
-    sponsor,
-    frequency,
-    issn,
-    cn,
-    collection,
-    paperCount,
-    impactComposite,
-    impactComprehensive,
-    hasMoreIntro,
-    rawTagText: tagText.substring(0, 200)
+    sponsor: body.match(/主办单位[：:]\s*(.+?)(?=\n)/)?.[1] || '',
+    frequency: body.match(/出版周期[：:]\s*(\S+)/)?.[1] || '',
+    issn: body.match(/ISSN[：:]\s*(\S+)/)?.[1] || '',
+    cn: body.match(/CN[：:]\s*(\S+)/)?.[1] || '',
+    collection: body.match(/专辑名称[：:]\s*(.+?)(?=\n)/)?.[1] || '',
+    paperCount: body.match(/出版文献量[：:]\s*(.+?)(?=\n)/)?.[1] || '',
+    impactComposite: body.match(/复合影响因子[：:]\s*([\d.]+)/)?.[1] || '',
+    impactComprehensive: body.match(/综合影响因子[：:]\s*([\d.]+)/)?.[1] || '',
+    hasMoreIntro: !!moreIntro,
+    rawTagText: tagText.substring(0, 200),
+    url: location.href
   };
 }
 ```
 
-### 4. Get detailed indexing info (optional)
+## 输出格式
 
-If the extraction shows `hasMoreIntro: true`, click the "更多介绍" link to expand detailed indexing information, then take a new snapshot to capture the expanded content.
-
-The expanded section typically lists specific database inclusions with years, such as:
-- 北大核心期刊（2023年版）
-- CSCD中国科学引文数据库来源期刊（2023-2024年度）
-- EI 工程索引（美）
-
-### 5. Check "统计与评价" tab (for detailed metrics)
-
-If the user wants detailed evaluation data:
-- Find and click the "统计与评价" link/tab in the snapshot
-- Wait for the statistics section to load
-- Extract additional metrics (H-index, citation distribution, etc.)
-
-### 6. Present results
-
-```
+```text
 ## {nameCN} ({nameEN})
 
-**收录数据库：** {indexedIn joined by " | "}
+收录：{indexedIn}
 
-**基本信息：**
-- ISSN: {issn}
-- CN: {cn}
-- 主办单位: {sponsor}
-- 出版周期: {frequency}
-- 专辑: {collection}
-- 出版文献量: {paperCount}
+ISSN：{issn} | CN：{cn}
+主办单位：{sponsor}
+出版周期：{frequency}
+专辑：{collection}
+出版文献量：{paperCount}
 
-**评价指标：**
-- 复合影响因子 (2025版): {impactComposite}
-- 综合影响因子 (2025版): {impactComprehensive}
-
-**收录情况：**
-{For each tag in indexedIn: "- ✓ {tag}"}
+复合影响因子：{impactComposite}
+综合影响因子：{impactComprehensive}
 ```
 
-## Verified Page Structure
+不要把“页面出现某个词”绝对解释为正式入选年份；若用户要求严格判定某版核心/CSSCI/CSCD，展开“更多介绍”或结合官方目录核验后再下结论。
 
-The journal detail page (`navi.cnki.net/knavi/detail`) has:
+## 常见收录标签
 
-| Data                  | Location                                    |
-|-----------------------|---------------------------------------------|
-| Title                 | `h3.titbox.titbox1` — first line CN, second line EN |
-| Indexing tags         | Text nodes after title: "北大核心", "EI", "CSCD", etc. |
-| "被以下数据库收录"    | `h4` heading, below tags                   |
-| Basic info            | Text patterns: "主办单位：", "ISSN：", "CN：", "出版周期：" |
-| Publication info      | Text patterns: "专辑名称：", "出版文献量：" |
-| Evaluation info       | Text patterns: "复合影响因子：", "综合影响因子：" |
-| Detailed indexing     | Expandable via "更多介绍" link              |
-| Stats tab             | "统计与评价" tab link                       |
-| Detail page opens in  | **New tab** — use list_pages + select_page  |
+| 标签 | 含义 |
+| --- | --- |
+| 北大核心 | 北京大学中文核心期刊 |
+| CSSCI | 中文社会科学引文索引 |
+| CSCD | 中国科学引文数据库 |
+| SCI | Science Citation Index |
+| EI | Engineering Index |
+| AMI | 中国人文社会科学期刊 AMI 综合评价 |
+| Scopus | Elsevier Scopus |
 
-## Common Indexing Databases
+## 稳定选择器
 
-| Tag       | Full Name                                    |
-|-----------|----------------------------------------------|
-| 北大核心   | 北京大学中文核心期刊                          |
-| CSSCI     | 中文社会科学引文索引                          |
-| CSCD      | 中国科学引文数据库                            |
-| SCI       | Science Citation Index                       |
-| EI        | Engineering Index                            |
-| CAS       | Chemical Abstracts Service                   |
-| JST       | Japan Science and Technology Agency          |
-| WJCI      | World Journal Clout Index                    |
-| AMI       | 中国人文社会科学期刊 AMI 综合评价             |
-| Scopus    | Elsevier Scopus                              |
+| 数据 | 位置 |
+| --- | --- |
+| 期刊标题 | `h3.titbox, h3.titbox1` |
+| 基本信息 | 正文文本中的 `主办单位`、`ISSN`、`CN`、`出版周期` |
+| 评价指标 | 正文文本中的 `复合影响因子`、`综合影响因子` |
+| 更多介绍 | 链接文本包含 `更多介绍` |
+| 统计与评价 | tab 文本包含 `统计与评价` |

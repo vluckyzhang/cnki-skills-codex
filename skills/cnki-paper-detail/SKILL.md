@@ -1,112 +1,73 @@
 ---
 name: cnki-paper-detail
-description: Extract full paper details from a CNKI paper page including title, authors, affiliations, abstract, keywords, fund, classification. Use when the user needs detailed information about a specific paper.
-argument-hint: "[paper URL or blank if already on detail page]"
+description: Extract full metadata from a CNKI paper detail page, including title, authors, affiliations, abstract, keywords, fund, classification, source, publication info, and citation network counts. Use when Codex needs 查看某篇知网论文详情、整理摘要关键词、引用前核对元数据，或从搜索结果 URL 进入详情页解析。
 ---
 
-# CNKI Paper Detail Extraction
+# CNKI 论文详情提取
 
-Extract complete metadata from a CNKI paper detail page.
+从知网论文详情页提取完整元数据。可从用户给出的论文 URL 开始，也可解析当前已经打开的详情页。
 
-## Arguments
+## Codex 工具约定
 
-`$ARGUMENTS` is optionally a CNKI paper detail URL (containing `kcms2/article/abstract`). If not provided, assumes the current page is already a paper detail page.
+- 优先使用 Codex Browser/in-app browser；也可使用等价浏览器自动化工具。
+- 如果用户给出 URL，直接导航到该 URL；不要从结果页点击标题链接。
+- 遇到验证码或登录限制时暂停，让用户在浏览器中手动处理。
 
-## Steps
+## 输入
 
-### 1. Navigate to the paper page (if URL provided)
+识别用户是否提供了包含 `kcms2/article/abstract` 或 `KCMS/detail` 的知网论文 URL。
 
-If `$ARGUMENTS` contains a URL:
-- Use `mcp__chrome-devtools__navigate_page` with the URL.
-- Use `mcp__chrome-devtools__wait_for` with text `["摘要"]` and timeout 15000.
+- 有 URL：先打开 URL，等待详情页正文出现。
+- 无 URL：假设当前页就是论文详情页；如果不是，提示用户提供论文链接或先检索。
 
-### 2. Check for captcha
-
-Use `mcp__chrome-devtools__take_snapshot`. If "拖动下方拼图完成验证" found, notify user:
-
-> CNKI 正在显示滑块验证码。请在 Chrome 浏览器中手动完成拼图验证，完成后告诉我继续。
-
-### 3. Extract paper metadata via JavaScript
-
-Use `mcp__chrome-devtools__evaluate_script` with this function:
+## 解析脚本
 
 ```javascript
 () => {
+  const captcha = document.querySelector('#tcaptcha_transform_dy');
+  if (captcha && captcha.getBoundingClientRect().top >= 0) return { error: 'captcha' };
+
   const brief = document.querySelector('.brief');
-  if (!brief) return { error: 'Paper detail section (.brief) not found' };
+  if (!brief) return { error: 'paper_detail_not_found' };
 
-  // Title
   const title = brief.querySelector('h1')?.innerText?.trim()
-    ?.replace(/\s*附视频\s*$/, '')  // remove "附视频" suffix
-    ?.replace(/\s*网络首发\s*$/, ''); // remove "网络首发" suffix
+    ?.replace(/\s*附视频\s*$/, '')
+    ?.replace(/\s*网络首发\s*$/, '') || '';
 
-  // Authors - first h3.author contains author links with sup tags
   const authorH3s = brief.querySelectorAll('h3.author');
-  const authorSection = authorH3s[0];
   const authors = [];
+  const authorSection = authorH3s[0];
   if (authorSection) {
-    const authorLinks = authorSection.querySelectorAll('a');
-    authorLinks.forEach(a => {
-      const name = a.innerText?.replace(/\d+$/, '').trim();
-      const supMatch = a.innerText?.match(/(\d+)$/);
-      const affiliationNum = supMatch ? supMatch[1] : '';
-      authors.push({ name, affiliationNum });
+    authorSection.querySelectorAll('a').forEach((link) => {
+      const raw = link.innerText?.trim() || '';
+      const affiliationNumber = raw.match(/(\d+)$/)?.[1] || '';
+      authors.push({
+        name: raw.replace(/\d+$/, '').trim(),
+        affiliationNumber
+      });
     });
   }
 
-  // Affiliations - second h3.author contains org links
   const affiliations = [];
   if (authorH3s.length > 1) {
-    const orgLinks = authorH3s[1].querySelectorAll('a');
-    orgLinks.forEach(a => {
-      affiliations.push(a.innerText?.trim());
+    authorH3s[1].querySelectorAll('a').forEach((link) => {
+      affiliations.push(link.innerText?.trim());
     });
   }
 
-  // Abstract
-  const abstractEl = document.querySelector('.abstract-text');
-  const abstract = abstractEl?.innerText?.trim() || '';
+  const keywords = Array.from(document.querySelectorAll('p.keywords a') || [])
+    .map((a) => a.innerText?.replace(/;$/, '').trim())
+    .filter(Boolean);
 
-  // Keywords
-  const keywordsP = document.querySelector('p.keywords');
-  const keywords = keywordsP
-    ? Array.from(keywordsP.querySelectorAll('a')).map(a => a.innerText?.replace(/;$/, '').trim())
-    : [];
-
-  // Fund
-  const fundsP = document.querySelector('p.funds');
-  const fund = fundsP?.innerText?.trim() || '';
-
-  // Classification code
-  const clcCode = document.querySelector('.clc-code');
-  const classification = clcCode?.innerText?.trim() || '';
-
-  // Journal/source
-  const docTop = document.querySelector('.doc-top');
-  const journal = docTop?.querySelector('a')?.innerText?.trim() || '';
-
-  // Online first / publication info
-  const headTime = document.querySelector('.head-time');
-  const pubInfo = headTime?.innerText?.trim() || '';
-
-  // Is online first?
-  const isOnlineFirst = !!brief.querySelector('.icon-shoufa');
-
-  // Article outline/TOC
-  const catalogList = document.querySelector('.catalog-list, .catalog-listDiv');
-  const toc = catalogList?.innerText?.trim() || '';
-
-  // Citation network counts
-  const citationTabs = document.querySelectorAll('ul.module-tab.tpl_lieteratures li');
   const citationInfo = {};
-  citationTabs.forEach(li => {
+  document.querySelectorAll('ul.module-tab.tpl_lieteratures li').forEach((li) => {
     const id = li.getAttribute('data-id');
-    const text = li.innerText?.trim();
-    const countMatch = text.match(/(\d+)/);
+    const text = li.innerText?.trim() || '';
+    const count = text.match(/(\d+)/)?.[1] || '0';
     if (id) {
       citationInfo[id] = {
         label: text.replace(/\d+/, '').trim(),
-        count: countMatch ? parseInt(countMatch[1]) : 0
+        count: Number.parseInt(count, 10)
       };
     }
   });
@@ -115,68 +76,62 @@ Use `mcp__chrome-devtools__evaluate_script` with this function:
     title,
     authors,
     affiliations,
-    abstract,
+    abstract: document.querySelector('.abstract-text')?.innerText?.trim() || '',
     keywords,
-    fund,
-    classification,
-    journal,
-    pubInfo,
-    isOnlineFirst,
-    toc,
-    citationInfo
+    fund: document.querySelector('p.funds')?.innerText?.trim() || '',
+    classification: document.querySelector('.clc-code')?.innerText?.trim() || '',
+    journal: document.querySelector('.doc-top a')?.innerText?.trim() || '',
+    pubInfo: document.querySelector('.head-time')?.innerText?.trim() || '',
+    isOnlineFirst: !!brief.querySelector('.icon-shoufa'),
+    toc: document.querySelector('.catalog-list, .catalog-listDiv')?.innerText?.trim() || '',
+    citationInfo,
+    url: location.href
   };
 }
 ```
 
-### 4. Format and present the output
+## 输出格式
 
-```
+```text
 ## {title} {isOnlineFirst ? "[网络首发]" : ""}
 
-**Authors:**
-{For each author: "- {name} ({affiliation})"}
+作者：{authors}
+机构：{affiliations}
+来源：{journal}
+出版信息：{pubInfo}
 
-**Affiliations:**
-{For each affiliation: "- {affiliation}"}
-
-**Journal:** {journal}
-**Publication Info:** {pubInfo}
-
-**Abstract:**
+摘要：
 {abstract}
 
-**Keywords:** {keywords joined by ", "}
-
-**Fund:** {fund}
-**Classification:** {classification}
-
-**Citation Network:**
-{For each citation type: "- {label}: {count}"}
+关键词：{keywords}
+基金：{fund}
+分类号：{classification}
 ```
 
-### 5. Fallback: snapshot-based parsing
+## 快照兜底
 
-If JS extraction fails, use `mcp__chrome-devtools__take_snapshot` and parse the accessibility tree:
-- **Title**: `heading` level 1 element
-- **Authors**: `link` elements whose URLs contain `kcms2/author/detail`
-- **Affiliations**: `link` elements whose URLs contain `kcms2/organ/detail`
-- **Abstract**: `StaticText` following "摘要："
-- **Keywords**: `link` elements whose URLs contain `kcms2/keyword/detail`
-- **Fund**: `link` elements following "基金资助："
-- **Classification**: `StaticText` following "分类号："
+若脚本失败，用页面快照解析：
 
-## Verified DOM Selectors
+- 标题：一级 heading。
+- 作者：URL 含 `kcms2/author/detail` 的链接。
+- 机构：URL 含 `kcms2/organ/detail` 的链接。
+- 摘要：跟随“摘要：”的正文。
+- 关键词：URL 含 `kcms2/keyword/detail` 的链接。
+- 基金：跟随“基金资助：”的文本。
+- 分类号：跟随“分类号：”的文本。
 
-| Data           | Selector                                   | Notes                                    |
-|----------------|--------------------------------------------|------------------------------------------|
-| Paper section  | `.brief`                                    | Main paper info container                |
-| Title          | `.brief h1`                                 | May contain icons, clean text needed     |
-| Authors        | `.brief h3.author:first-of-type a`          | Text has superscript numbers (e.g., "张三1") |
-| Affiliations   | `.brief h3.author:nth-of-type(2) a`         | Text starts with "N." (e.g., "1.北京大学") |
-| Abstract       | `.abstract-text`                            | Full abstract text                       |
-| Keywords       | `p.keywords a`                              | Semicolon-separated keyword links        |
-| Fund           | `p.funds`                                   | Fund information text                    |
-| Classification | `.clc-code`                                 | CLC classification codes                |
-| Journal        | `.doc-top a`                                | Source journal link                      |
-| Online first   | `.brief .icon-shoufa`                       | Present if paper is online first         |
-| Citation tabs  | `ul.module-tab.tpl_lieteratures li`         | data-id attr identifies type             |
+## 稳定选择器
+
+| 数据 | 选择器 |
+| --- | --- |
+| 主信息区 | `.brief` |
+| 标题 | `.brief h1` |
+| 作者 | `.brief h3.author:first-of-type a` |
+| 机构 | `.brief h3.author:nth-of-type(2) a` |
+| 摘要 | `.abstract-text` |
+| 关键词 | `p.keywords a` |
+| 基金 | `p.funds` |
+| 分类号 | `.clc-code` |
+| 来源 | `.doc-top a` |
+| 网络首发 | `.brief .icon-shoufa` |
+| 引文网络 | `ul.module-tab.tpl_lieteratures li` |

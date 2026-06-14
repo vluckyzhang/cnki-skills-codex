@@ -1,79 +1,82 @@
 ---
 name: cnki-search
-description: Search CNKI (中国知网) for papers by keyword. Use when the user wants to find academic papers on a topic.
-argument-hint: "[search keywords]"
+description: Search CNKI (中国知网) papers by keyword and return structured paper results. Use when Codex needs 检索知网论文、按主题找文献、获取题名/作者/来源/日期/被引/下载量，或为后续下载、详情页解析、Zotero 导出准备结果。
 ---
 
-# CNKI Basic Search
+# CNKI 关键词检索
 
-Search CNKI for papers using keyword(s). Returns result count and structured result list (titles, URLs, authors, journal, date) in a single call.
+按关键词打开知网检索页，提交查询，并从结果页提取结构化论文列表。
 
-## Arguments
+## Codex 工具约定
 
-$ARGUMENTS contains the search keyword(s) in Chinese or English.
+- 优先使用 Codex Desktop 的 Browser/in-app browser 浏览器自动化能力；若当前环境只提供 Chrome DevTools MCP，也可使用同等的 `navigate_page`、`evaluate_script`、`take_snapshot` 能力。
+- 将“导航”理解为在浏览器中打开指定 URL；将“执行脚本”理解为在当前页面运行 JavaScript 并读取返回值。
+- 若没有可用浏览器工具，不要编造结果；提示用户启用 Browser 插件或提供可访问的浏览器自动化工具。
+- CNKI 登录、下载权限、验证码都必须由用户手动处理；不得尝试绕过验证码或付费限制。
 
-## Steps
+## 输入
 
-### 1. Navigate
+从用户请求中提取中文或英文关键词。若用户给出多个主题，优先组合为一个简洁查询词；若需要字段过滤，改用 `$cnki-advanced-search`。
 
-Use `mcp__chrome-devtools__navigate_page` → `https://kns.cnki.net/kns8s/search`
+## 流程
 
-### 2. Search + extract results (single evaluate_script, NO wait_for)
-
-Replace `YOUR_KEYWORDS` with actual search terms:
+1. 打开 `https://kns.cnki.net/kns8s/search`。
+2. 在页面执行下方脚本，把 `YOUR_KEYWORDS` 替换为实际关键词。
+3. 若返回 `error: "captcha"`，暂停并让用户在浏览器中手动完成验证。
+4. 用编号列表汇报结果，并保留每条结果的 `href` 和 `exportId` 供详情、下载或导出使用。
 
 ```javascript
 async () => {
   const query = "YOUR_KEYWORDS";
 
-  // Wait for search input (replaces wait_for)
-  await new Promise((r, j) => {
-    let n = 0;
-    const c = () => { if (document.querySelector('input.search-input')) r(); else if (++n > 30) j('timeout'); else setTimeout(c, 500); };
-    c();
+  await new Promise((resolve, reject) => {
+    let tries = 0;
+    const check = () => {
+      if (document.querySelector('input.search-input')) resolve();
+      else if (++tries > 30) reject(new Error('timeout: search input'));
+      else setTimeout(check, 500);
+    };
+    check();
   });
 
-  // Check captcha (only if visible on screen, not hidden SDK at top:-1000000)
-  const outer = document.querySelector('#tcaptcha_transform_dy');
-  if (outer && outer.getBoundingClientRect().top >= 0) return { error: 'captcha' };
+  const captcha = document.querySelector('#tcaptcha_transform_dy');
+  if (captcha && captcha.getBoundingClientRect().top >= 0) return { error: 'captcha' };
 
-  // Fill and submit (verified selectors: input.search-input, input.search-btn)
   const input = document.querySelector('input.search-input');
   input.value = query;
   input.dispatchEvent(new Event('input', { bubbles: true }));
   document.querySelector('input.search-btn')?.click();
 
-  // Wait for results
-  await new Promise((r, j) => {
-    let n = 0;
-    const c = () => { if (document.body.innerText.includes('条结果')) r(); else if (++n > 30) j('timeout'); else setTimeout(c, 500); };
-    c();
+  await new Promise((resolve, reject) => {
+    let tries = 0;
+    const check = () => {
+      if (document.body.innerText.includes('条结果')) resolve();
+      else if (++tries > 30) reject(new Error('timeout: results'));
+      else setTimeout(check, 500);
+    };
+    check();
   });
 
-  // Check captcha again
-  const outer2 = document.querySelector('#tcaptcha_transform_dy');
-  if (outer2 && outer2.getBoundingClientRect().top >= 0) return { error: 'captcha' };
+  const captchaAfterSearch = document.querySelector('#tcaptcha_transform_dy');
+  if (captchaAfterSearch && captchaAfterSearch.getBoundingClientRect().top >= 0) return { error: 'captcha' };
 
-  // Extract current page results (merged parse-results)
   const rows = document.querySelectorAll('.result-table-list tbody tr');
   const checkboxes = document.querySelectorAll('.result-table-list tbody input.cbItem');
-  const results = Array.from(rows).map((row, i) => {
+  const results = Array.from(rows).map((row, index) => {
     const titleLink = row.querySelector('td.name a.fz14');
-    const authors = Array.from(row.querySelectorAll('td.author a.KnowledgeNetLink') || []).map(a => a.innerText?.trim());
-    const journal = row.querySelector('td.source a')?.innerText?.trim() || '';
-    const date = row.querySelector('td.date')?.innerText?.trim() || '';
-    const citations = row.querySelector('td.quote')?.innerText?.trim() || '';
-    const downloads = row.querySelector('td.download')?.innerText?.trim() || '';
+    const authors = Array.from(row.querySelectorAll('td.author a.KnowledgeNetLink') || [])
+      .map((a) => a.innerText?.trim())
+      .filter(Boolean);
     return {
-      n: i + 1,
+      n: index + 1,
       title: titleLink?.innerText?.trim() || '',
       href: titleLink?.href || '',
-      exportId: checkboxes[i]?.value || '',
+      exportId: checkboxes[index]?.value || '',
       authors: authors.join('; '),
-      journal,
-      date,
-      citations,
-      downloads
+      journal: row.querySelector('td.source a')?.innerText?.trim() || '',
+      date: row.querySelector('td.date')?.innerText?.trim() || '',
+      citations: row.querySelector('td.quote')?.innerText?.trim() || '',
+      downloads: row.querySelector('td.download')?.innerText?.trim() || ''
     };
   });
 
@@ -86,48 +89,32 @@ async () => {
 }
 ```
 
-### 3. Report
+## 输出格式
 
-Present results as a numbered list:
-
-```
-Searched CNKI for "$ARGUMENTS": found {total} results (page {page}).
+```text
+知网检索“{query}”：共 {total} 条结果，当前页 {page}。
 
 1. {title}
-   Authors: {authors} | Journal: {journal} | Date: {date}
-   Citations: {citations} | Downloads: {downloads}
-
-2. ...
+   作者：{authors}
+   来源：{journal} | 日期：{date}
+   被引：{citations} | 下载：{downloads}
 ```
 
-### 4. Follow-up: navigate to a paper
+用户要打开某篇论文时，直接导航到该条结果的 `href`，不要点击结果页链接，因为知网常会打开新标签页。
 
-When the user wants to open or download a specific paper, use `navigate_page` with the result's `href` URL directly — do NOT click the link (clicking opens a new tab and wastes 3 extra tool calls for tab management).
+## 稳定选择器
 
-## Captcha detection
-
-Check `#tcaptcha_transform_dy` element's `getBoundingClientRect().top >= 0`.
-Tencent captcha SDK preloads DOM at `top: -1000000px` (off-screen, not active).
-Only return `error: 'captcha'` when `top >= 0` (actually visible to user).
-
-## Verified selectors
-
-| Element | Selector | Notes |
-|---------|----------|-------|
-| Search input | `input.search-input` | id=`txt_search`, placeholder "中文文献、外文文献" |
-| Search button | `input.search-btn` | type="button" |
-| Result count | `.pagerTitleCell` | text "共找到 X 条结果" |
-| Page indicator | `.countPageMark` | text "1/300" |
-| Result rows | `.result-table-list tbody tr` | Each row = one paper |
-| Title link | `td.name a.fz14` | Paper title with href |
-| Authors | `td.author a.KnowledgeNetLink` | Author name links |
-| Journal | `td.source a` | Journal/source link |
-| Date | `td.date` | Publication date text |
-| Citations | `td.quote` | Citation count |
-| Downloads | `td.download` | Download count |
-
-## Batch export to Zotero
-
-When user wants to save results to Zotero, use batch export directly from the results page — **do NOT navigate to each detail page**. The `exportId` in results equals the detail page's `#export-id`. Call `cnki-export` skill with batch mode (Step 1B). See cnki-export SKILL.md for details.
-
-## Tool calls: 2 (navigate + evaluate_script)
+| 数据 | 选择器 |
+| --- | --- |
+| 搜索框 | `input.search-input` |
+| 搜索按钮 | `input.search-btn` |
+| 总数 | `.pagerTitleCell` |
+| 页码 | `.countPageMark` |
+| 结果行 | `.result-table-list tbody tr` |
+| 标题链接 | `td.name a.fz14` |
+| 作者 | `td.author a.KnowledgeNetLink` |
+| 来源 | `td.source a` |
+| 日期 | `td.date` |
+| 被引 | `td.quote` |
+| 下载 | `td.download` |
+| 导出 ID | `.result-table-list tbody input.cbItem` |

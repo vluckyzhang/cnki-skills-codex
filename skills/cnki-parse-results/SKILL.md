@@ -1,34 +1,36 @@
 ---
 name: cnki-parse-results
-description: Parse current CNKI search results page into structured paper data (title, authors, journal, date, citations). Use after a search has been performed and you need to extract the results.
-user-invokable: false
+description: Parse the current CNKI search results page into structured paper data. Use when Codex is already on a CNKI results page and needs 提取题名、作者、来源、日期、数据库类型、被引、下载、导出 ID，或为翻页、详情、下载、Zotero 导出复用结果。
 ---
 
-# CNKI Parse Search Results
+# CNKI 结果页解析
 
-Extract structured paper data from the current CNKI search results page.
+从当前知网检索结果页提取结构化论文数据。此 skill 不负责发起检索；若还没有结果页，先使用 `$cnki-search` 或 `$cnki-advanced-search`。
 
-## Prerequisites
+## Codex 工具约定
 
-The current Chrome page must be a CNKI search results page (URL contains `kns.cnki.net` and page shows "条结果").
+- 使用 Codex Browser/in-app browser 或等价浏览器自动化工具读取当前页面。
+- 优先执行 JavaScript 解析 DOM；若 DOM 变化导致空结果，再用页面快照/可访问性树兜底解析。
+- 遇到腾讯滑块验证码时暂停，让用户手动完成后继续。
 
-## Steps
+## 前置条件
 
-### 1. Verify we are on a results page
+当前浏览器页面应满足：
 
-Use `mcp__chrome-devtools__take_snapshot`. Verify the page contains "条结果". If not, inform the user that no search results page is currently open.
+- URL 属于 `cnki.net`。
+- 页面正文包含“条结果”。
+- 页面不是验证码、登录提示或错误页。
 
-Check for captcha ("拖动下方拼图完成验证") - if found, notify user to solve it manually.
-
-### 2. Extract results via JavaScript
-
-Use `mcp__chrome-devtools__evaluate_script` with this function:
+## 解析脚本
 
 ```javascript
 () => {
+  const captcha = document.querySelector('#tcaptcha_transform_dy');
+  if (captcha && captcha.getBoundingClientRect().top >= 0) return { error: 'captcha' };
+
   const rows = document.querySelectorAll('.result-table-list tbody tr');
   const checkboxes = document.querySelectorAll('.result-table-list tbody input.cbItem');
-  const results = Array.from(rows).map((row, index) => {
+  const papers = Array.from(rows).map((row, index) => {
     const nameCell = row.querySelector('td.name');
     const titleLink = nameCell?.querySelector('a.fz14');
     const authorCell = row.querySelector('td.author');
@@ -37,72 +39,67 @@ Use `mcp__chrome-devtools__evaluate_script` with this function:
     const dataCell = row.querySelector('td.data');
     const quoteCell = row.querySelector('td.quote');
     const downloadCell = row.querySelector('td.download');
-    const isOnlineFirst = !!nameCell?.querySelector('.marktip');
 
     return {
       number: index + 1,
       title: titleLink?.innerText?.trim() || '',
       url: titleLink?.href || '',
       exportId: checkboxes[index]?.value || '',
-      authors: Array.from(authorCell?.querySelectorAll('a.KnowledgeNetLink') || []).map(a => a.innerText?.trim()),
+      authors: Array.from(authorCell?.querySelectorAll('a.KnowledgeNetLink') || [])
+        .map((a) => a.innerText?.trim())
+        .filter(Boolean),
       journal: sourceCell?.querySelector('a')?.innerText?.trim() || '',
       date: dateCell?.innerText?.trim() || '',
       database: dataCell?.innerText?.trim() || '',
       citations: quoteCell?.innerText?.trim() || '',
       downloads: downloadCell?.innerText?.trim() || '',
-      isOnlineFirst: isOnlineFirst
+      isOnlineFirst: !!nameCell?.querySelector('.marktip')
     };
   });
 
   const totalText = document.querySelector('.pagerTitleCell')?.innerText || '';
   const totalMatch = totalText.match(/([\d,]+)/);
-  const pageInfo = document.querySelector('.countPageMark')?.innerText || '';
 
   return {
-    papers: results,
+    papers,
     totalCount: totalMatch ? totalMatch[1] : 'unknown',
-    pageInfo: pageInfo
+    pageInfo: document.querySelector('.countPageMark')?.innerText || ''
   };
 }
 ```
 
-### 3. Present results
+## 输出格式
 
-Format as a numbered list:
-
-```
-CNKI search results ({totalCount} total, page {pageInfo}):
+```text
+当前知网结果页：共 {totalCount} 条，页码 {pageInfo}。
 
 1. {title} {isOnlineFirst ? "[网络首发]" : ""}
-   Authors: {authors joined by "; "}
-   Journal: {journal} | Date: {date} | Type: {database}
-   Citations: {citations} | Downloads: {downloads}
-   URL: {url}
-
-2. ...
+   作者：{authors}
+   来源：{journal} | 日期：{date} | 类型：{database}
+   被引：{citations} | 下载：{downloads}
 ```
 
-### 4. Fallback: snapshot-based parsing
+## 快照兜底
 
-If JavaScript returns empty (DOM structure changed), use `mcp__chrome-devtools__take_snapshot` and parse the accessibility tree manually:
+若脚本返回空数组，用页面快照查找重复结构：
 
-Look for the repeating pattern:
-- `checkbox` → `StaticText` (number) → `link` with URL containing `kcms2/article/abstract` (title) → `link`s with URL containing `kcms2/author/detail` (authors) → `link` with URL containing `navi.cnki.net/knavi/detail` (journal) → `StaticText` (date) → `StaticText` (database type)
+`checkbox` → 序号 → 标题链接（URL 含 `kcms2/article/abstract`）→ 作者链接 → 来源链接 → 日期 → 数据库类型。
 
-## Verified DOM Selectors (CNKI uses jQuery, stable semantic class names)
+兜底结果中若拿不到 `exportId`，说明后续批量导出可能不可用，应提示用户只能进入详情页单篇导出。
 
-| Data       | Selector                         | Notes                      |
-|------------|----------------------------------|----------------------------|
-| Table      | `.result-table-list tbody tr`    | Each row = one paper       |
-| Checkbox   | `input.cbItem`                   | value = export encrypted ID |
-| Number     | `td.seq`                         | Row sequence number        |
-| Title      | `td.name a.fz14`                 | Paper title link           |
-| Authors    | `td.author a.KnowledgeNetLink`   | Author name links          |
-| Journal    | `td.source a`                    | Journal/source link        |
-| Date       | `td.date`                        | Publication date text      |
-| DB Type    | `td.data`                        | Database type (期刊/学位论文) |
-| Citations  | `td.quote`                       | Citation count             |
-| Downloads  | `td.download`                    | Download count             |
-| Online 1st | `td.name .marktip`               | "网络首发" label            |
-| Total      | `.pagerTitleCell`                 | "共找到 X 条结果"           |
-| Page       | `.countPageMark`                  | "1/300" format             |
+## 稳定选择器
+
+| 数据 | 选择器 |
+| --- | --- |
+| 表格行 | `.result-table-list tbody tr` |
+| 导出 ID | `input.cbItem` |
+| 标题 | `td.name a.fz14` |
+| 作者 | `td.author a.KnowledgeNetLink` |
+| 来源 | `td.source a` |
+| 日期 | `td.date` |
+| 数据库类型 | `td.data` |
+| 被引 | `td.quote` |
+| 下载 | `td.download` |
+| 网络首发 | `td.name .marktip` |
+| 总数 | `.pagerTitleCell` |
+| 页码 | `.countPageMark` |

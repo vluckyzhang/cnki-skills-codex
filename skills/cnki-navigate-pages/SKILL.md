@@ -1,61 +1,71 @@
 ---
 name: cnki-navigate-pages
-description: Navigate CNKI search result pages (next/previous/specific page) or change sort order. Use when user wants to see more results or change sorting.
-argument-hint: "[next|previous|page N|sort by date|citations|downloads]"
+description: Navigate CNKI search result pages or change sorting order. Use when Codex needs 知网结果翻页、跳到指定页、上一页/下一页、按发表时间/被引/下载/相关度/综合排序，并继续解析新的结果页。
 ---
 
-# CNKI Results Pagination and Sorting
+# CNKI 结果翻页与排序
 
-All operations use a single async `evaluate_script` — no snapshot or wait_for needed.
+在当前知网检索结果页执行翻页或排序操作。操作后通常继续使用 `$cnki-parse-results` 读取新页面结果。
 
-## Arguments
+## Codex 工具约定
 
-`$ARGUMENTS` should be one of:
-- `next` / `previous` / `page N` — pagination
-- `sort by date` / `sort by citations` / `sort by downloads` / `sort by relevance` / `sort by comprehensive` — sorting
+- 使用 Codex Browser/in-app browser 或等价浏览器自动化工具在当前页面执行 JavaScript。
+- 不需要重新导航，除非当前页不是知网结果页。
+- 遇到验证码时暂停，让用户在浏览器中手动完成。
 
-## Pagination (single evaluate_script)
+## 输入
 
-Replace `ACTION_HERE` with `"next"`, `"previous"`, or `"page 3"`:
+从用户请求中识别：
+
+- 翻页：`next`、`previous`、`page N`、`第 N 页`。
+- 排序：发表时间、被引、下载、相关度、综合。
+
+## 翻页脚本
+
+把 `ACTION_HERE` 替换为 `"next"`、`"previous"` 或 `"page 3"`。
 
 ```javascript
 async () => {
-  const cap = document.querySelector('#tcaptcha_transform_dy');
-  if (cap && cap.getBoundingClientRect().top >= 0) return { error: 'captcha' };
+  const captcha = document.querySelector('#tcaptcha_transform_dy');
+  if (captcha && captcha.getBoundingClientRect().top >= 0) return { error: 'captcha' };
 
   const action = "ACTION_HERE";
   const pageLinks = document.querySelectorAll('.pages a');
-  const prevMark = document.querySelector('.countPageMark')?.innerText;
+  const previousPageMark = document.querySelector('.countPageMark')?.innerText;
 
   if (action === 'next') {
-    const next = Array.from(pageLinks).find(a => a.innerText.trim() === '下一页');
+    const next = Array.from(pageLinks).find((a) => a.innerText.trim() === '下一页');
     if (!next) return { error: 'no_next_page' };
     next.click();
   } else if (action === 'previous') {
-    const prev = Array.from(pageLinks).find(a => a.innerText.trim() === '上一页');
-    if (!prev) return { error: 'no_previous_page' };
-    prev.click();
+    const previous = Array.from(pageLinks).find((a) => a.innerText.trim() === '上一页');
+    if (!previous) return { error: 'no_previous_page' };
+    previous.click();
   } else {
-    const num = action.replace(/\D/g, '');
-    const target = Array.from(pageLinks).find(a => a.innerText.trim() === num);
-    if (!target) return { error: 'page_not_found', available: Array.from(pageLinks).map(a => a.innerText.trim()) };
+    const pageNumber = action.replace(/\D/g, '');
+    const target = Array.from(pageLinks).find((a) => a.innerText.trim() === pageNumber);
+    if (!target) {
+      return {
+        error: 'page_not_found',
+        available: Array.from(pageLinks).map((a) => a.innerText.trim()).filter(Boolean)
+      };
+    }
     target.click();
   }
 
-  // Wait for page change
-  await new Promise((r, j) => {
-    let n = 0;
-    const c = () => {
-      const mark = document.querySelector('.countPageMark')?.innerText;
-      if (mark && mark !== prevMark) r();
-      else if (++n > 30) j('timeout');
-      else setTimeout(c, 500);
+  await new Promise((resolve, reject) => {
+    let tries = 0;
+    const check = () => {
+      const currentPageMark = document.querySelector('.countPageMark')?.innerText;
+      if (currentPageMark && currentPageMark !== previousPageMark) resolve();
+      else if (++tries > 30) reject(new Error('timeout: page change'));
+      else setTimeout(check, 500);
     };
-    setTimeout(c, 1000);
+    setTimeout(check, 1000);
   });
 
-  const cap2 = document.querySelector('#tcaptcha_transform_dy');
-  if (cap2 && cap2.getBoundingClientRect().top >= 0) return { error: 'captcha' };
+  const captchaAfterAction = document.querySelector('#tcaptcha_transform_dy');
+  if (captchaAfterAction && captchaAfterAction.getBoundingClientRect().top >= 0) return { error: 'captcha' };
 
   return {
     action,
@@ -66,77 +76,72 @@ async () => {
 }
 ```
 
-## Sorting (single evaluate_script)
+## 排序脚本
 
-Replace `SORT_HERE` with `"relevance"`, `"date"`, `"citations"`, `"downloads"`, or `"comprehensive"`:
+把 `SORT_HERE` 替换为 `"relevance"`、`"date"`、`"citations"`、`"downloads"` 或 `"comprehensive"`。
 
 ```javascript
 async () => {
-  const cap = document.querySelector('#tcaptcha_transform_dy');
-  if (cap && cap.getBoundingClientRect().top >= 0) return { error: 'captcha' };
+  const captcha = document.querySelector('#tcaptcha_transform_dy');
+  if (captcha && captcha.getBoundingClientRect().top >= 0) return { error: 'captcha' };
 
   const sortBy = "SORT_HERE";
   const idMap = {
-    'relevance': 'FFD', 'date': 'PT',
-    'citations': 'CF', 'downloads': 'DFR', 'comprehensive': 'ZH'
+    relevance: 'FFD',
+    date: 'PT',
+    citations: 'CF',
+    downloads: 'DFR',
+    comprehensive: 'ZH'
   };
 
   const liId = idMap[sortBy];
   if (!liId) return { error: 'invalid_sort', valid: Object.keys(idMap) };
 
-  const li = document.querySelector('#orderList li#' + liId);
-  if (!li) return { error: 'sort_option_not_found' };
+  const option = document.querySelector('#orderList li#' + liId);
+  if (!option) return { error: 'sort_option_not_found' };
 
-  const prevMark = document.querySelector('.countPageMark')?.innerText;
-  li.click();
+  const previousPageMark = document.querySelector('.countPageMark')?.innerText;
+  option.click();
 
-  // Wait for results to refresh (page resets to 1)
-  await new Promise((r, j) => {
-    let n = 0;
-    const c = () => {
-      const mark = document.querySelector('.countPageMark')?.innerText;
-      if (mark && mark !== prevMark) r();
-      else if (++n > 30) j('timeout');
-      else setTimeout(c, 500);
+  await new Promise((resolve, reject) => {
+    let tries = 0;
+    const check = () => {
+      const currentPageMark = document.querySelector('.countPageMark')?.innerText;
+      if (currentPageMark && currentPageMark !== previousPageMark) resolve();
+      else if (++tries > 30) reject(new Error('timeout: sort'));
+      else setTimeout(check, 500);
     };
-    setTimeout(c, 1000);
+    setTimeout(check, 1000);
   });
 
   return {
     sortBy,
     total: document.querySelector('.pagerTitleCell')?.innerText?.match(/([\d,]+)/)?.[1] || '0',
     page: document.querySelector('.countPageMark')?.innerText || '?',
-    activeLi: document.querySelector('#orderList li.cur')?.innerText?.trim(),
+    activeSort: document.querySelector('#orderList li.cur')?.innerText?.trim(),
     url: location.href
   };
 }
 ```
 
-## Output
+## 汇报
 
-> Navigated to page {page}. Total {total} results.
-> Results now sorted by {sortBy}.
+```text
+已切换：{action 或 sortBy}
+当前页：{page}，总结果：{total}。
+```
 
-## Tool calls: 1 (evaluate_script only)
+## 稳定选择器
 
-## Verified selectors
-
-| Element | Selector | Notes |
-|---------|----------|-------|
-| Page links | `.pages a` | numbers + 上一页/下一页 |
-| Current page | `.pages a.cur` | |
-| Next page | text `下一页`, class `pagesnums` | |
-| Page counter | `.countPageMark` | text "1/300" |
-| Sort container | `#sortList` (`.order-group`) | |
-| Sort options | `#orderList li` | click to sort |
-| 相关度 | `li#FFD` | data-sort="FFD" |
-| 发表时间 | `li#PT` | data-sort="PT" |
-| 被引 | `li#CF` | data-sort="CF" |
-| 下载 | `li#DFR` | data-sort="DFR" |
-| 综合 | `li#ZH` | data-sort="ZH" |
-| Active sort | `#orderList li.cur` | has class `cur` |
-
-## Captcha detection
-
-Check `#tcaptcha_transform_dy` element's `getBoundingClientRect().top >= 0`.
-Only active when `top >= 0` (visible). Pre-loaded SDK sits at `top: -1000000px`.
+| 数据 | 选择器 |
+| --- | --- |
+| 页码链接 | `.pages a` |
+| 当前页 | `.pages a.cur` |
+| 页码计数 | `.countPageMark` |
+| 排序列表 | `#orderList li` |
+| 相关度 | `li#FFD` |
+| 发表时间 | `li#PT` |
+| 被引 | `li#CF` |
+| 下载 | `li#DFR` |
+| 综合 | `li#ZH` |
+| 当前排序 | `#orderList li.cur` |
