@@ -1,10 +1,76 @@
-# CNKI Codex Skills
+<p align="center">
+  <h1 align="center">CNKI Codex Skills</h1>
+  <p align="center">面向 Codex 的中国知网检索、期刊核验、引用导出与 Zotero 工作流技能集</p>
+</p>
+
+<p align="center">
+  <a href="./许可证.md"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-2ea44f"></a>
+  <img alt="Codex Skill" src="https://img.shields.io/badge/Codex-Skills-111827">
+  <img alt="CNKI" src="https://img.shields.io/badge/CNKI-Research-2563eb">
+  <img alt="Zotero" src="https://img.shields.io/badge/Zotero-Supported-cc2936">
+</p>
+
+<p align="center">
+  <a href="#快速安装">快速安装</a>
+  ·
+  <a href="#技能清单">技能清单</a>
+  ·
+  <a href="#使用示例">使用示例</a>
+  ·
+  <a href="#联系与交流">联系与交流</a>
+</p>
+
+---
+
+## 项目简介
 
 这是基于 [cookjohn/cnki-skills](https://github.com/cookjohn/cnki-skills) 二次适配的 Codex skills，用于在 Codex 中辅助操作 [中国知网 CNKI](https://www.cnki.net)：论文检索、高级检索、结果解析、论文详情提取、期刊检索、期刊收录查询、期刊目录浏览、授权下载触发，以及 Zotero 引用导出。
 
-本仓库面向 Codex 的全局 skill 安装结构；原项目面向 Claude Code/Chrome DevTools MCP 的 slash-command 写法已改造为 Codex 可触发的 `SKILL.md` 说明。
+原项目面向 Claude Code/Chrome DevTools MCP 的 slash-command 写法；本仓库已改造为 Codex 可发现、可全局安装、可组合调用的 `SKILL.md` 结构。
 
-## 功能
+## 核心能力
+
+| 能力 | 说明 |
+| --- | --- |
+| 文献检索 | 按关键词或高级条件检索 CNKI 论文，并提取结构化结果 |
+| 结果处理 | 解析结果页、翻页、排序，保留详情 URL 和导出 ID |
+| 论文详情 | 提取题名、作者、机构、摘要、关键词、基金、分类号 |
+| 期刊核验 | 查询北大核心、CSSCI、CSCD、SCI、EI、AMI、影响因子等 |
+| 期刊目录 | 浏览指定期刊的年份、期号与论文目录 |
+| 引用导出 | 输出 GB/T 7714 引文，批量导入 Zotero |
+| 授权下载 | 在用户已登录且有权限时触发 PDF/CAJ 下载 |
+
+## 快速安装
+
+Windows PowerShell：
+
+```powershell
+.\scripts\安装到Codex全局技能.ps1
+```
+
+如需覆盖已存在的同名技能：
+
+```powershell
+.\scripts\安装到Codex全局技能.ps1 -Force
+```
+
+安装目标默认为：
+
+```text
+%USERPROFILE%\.codex\skills
+```
+
+安装后重启或刷新 Codex 会话，让新的 skills 进入可发现列表。
+
+## 前置要求
+
+- Codex Desktop 或支持 Codex skills 的 Codex 环境。
+- 可用的浏览器自动化能力，推荐 Codex Browser/in-app browser。
+- 访问 CNKI 所需的网络、账号、机构权限由用户自行准备。
+- Zotero 导出需要 Zotero 桌面端运行，并开启本地 Connector API：`http://127.0.0.1:23119/connector`。
+- Python 3，仅在使用 `cnki-export/scripts/push_to_zotero.py` 写入 Zotero 时需要。
+
+## 技能清单
 
 | Skill | 用途 |
 | --- | --- |
@@ -20,38 +86,6 @@
 | `cnki-download` | 在用户有权限时触发 PDF/CAJ 下载 |
 | `cnki-export` | 导出引用、生成 GB/T 7714、写入 Zotero |
 
-## 前置要求
-
-- Codex Desktop 或支持 Codex skills 的 Codex 环境。
-- 可用的浏览器自动化能力，推荐 Codex Browser/in-app browser。
-- 访问 CNKI 所需的网络、账号、机构权限由用户自行准备。
-- Zotero 导出需要 Zotero 桌面端运行，并开启本地 Connector API：`http://127.0.0.1:23119/connector`。
-- Python 3，仅在使用 `cnki-export/scripts/push_to_zotero.py` 写入 Zotero 时需要。
-
-## 安装到 Codex 全局 skills
-
-Windows PowerShell：
-
-```powershell
-.\scripts\安装到Codex全局技能.ps1
-```
-
-如果目标 skill 已存在并确认要覆盖：
-
-```powershell
-.\scripts\安装到Codex全局技能.ps1 -Force
-```
-
-手动安装也可以：
-
-```powershell
-$codexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME ".codex" }
-New-Item -ItemType Directory -Force (Join-Path $codexHome "skills")
-Copy-Item .\skills\* (Join-Path $codexHome "skills") -Recurse -Force
-```
-
-安装后重启或刷新 Codex 会话，让新的 skills 进入可发现列表。
-
 ## 使用示例
 
 ```text
@@ -65,6 +99,37 @@ Use $cnki-journal-index 查询《计算机学报》是否为北大核心、CSCD 
 ```text
 Use $cnki-export 把当前知网结果页前 5 篇论文导入 Zotero。
 ```
+
+## 仓库结构
+
+```text
+skills/
+  cnki-researcher/
+  cnki-search/
+  cnki-advanced-search/
+  cnki-parse-results/
+  cnki-navigate-pages/
+  cnki-paper-detail/
+  cnki-journal-search/
+  cnki-journal-index/
+  cnki-journal-toc/
+  cnki-download/
+  cnki-export/
+scripts/
+  安装到Codex全局技能.ps1
+素材/
+  微信群聊二维码.png
+```
+
+## 联系与交流
+
+邮箱：<vluckyzhang@163.com>
+
+<p align="center">
+  <img src="./素材/微信群聊二维码.png" alt="微信群聊二维码：2026 All in AI 交流学习" width="320">
+</p>
+
+<p align="center">微信群：2026 All in AI 交流学习。若二维码过期，可通过邮箱联系更新。</p>
 
 ## 合规与限制
 
